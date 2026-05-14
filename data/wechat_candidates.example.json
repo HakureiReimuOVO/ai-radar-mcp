@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "account": "机器之心",
+      "title": "示例：AI 论文与产业动态候选文章",
+      "url": "https://example.com/wechat/article-1",
+      "published_at": "2026-05-14T08:00:00+08:00",
+      "summary": "外部采集器或人工维护的微信公众号候选文章摘要。",
+      "tags": ["AI", "research"]
+    },
+    {
+      "account": "通义千问Qwen",
+      "title": "示例：模型更新候选文章",
+      "url": "https://example.com/wechat/article-2",
+      "published_at": "2026-05-14",
+      "summary": "MCP Server 只读取候选文件，不直接抓取微信内容。",
+      "tags": ["model"]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+[project]
+name = "ai-radar-mcp"
+version = "0.1.0"
+description = "MCP server for collecting AI R&D daily radar source signals."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "beautifulsoup4>=4.12.0",
+  "feedparser>=6.0.11",
+  "httpx>=0.27.0",
+  "mcp>=1.2.0",
+  "python-dateutil>=2.9.0",
+]
+
+[project.scripts]
+ai-radar-mcp = "ai_radar_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_radar_mcp"]

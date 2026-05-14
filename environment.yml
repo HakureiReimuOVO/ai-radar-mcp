@@ -1,0 +1,8 @@
+name: ai-radar-mcp
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -e .

@@ -1,0 +1,14 @@
+.codex/config.toml
+.mcp.json
+.env
+.venv/
+__pycache__/
+*.py[cod]
+
+data/*.sqlite
+data/*.sqlite-*
+data/latest_tool_outputs.json
+data/daily_radar_*.json
+data/daily_radar_report_*.md
+
+wechat-feeds/

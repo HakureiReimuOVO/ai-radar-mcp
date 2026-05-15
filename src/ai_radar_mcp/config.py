@@ -23,7 +23,7 @@ DEFAULT_X_ACCOUNTS = [
 ]
 
 DEFAULT_BLOGS = [
-    {"name": "OpenAI", "url": "https://openai.com/news/"},
+    {"name": "OpenAI", "url": "https://openai.com/news/", "rss_url": "https://openai.com/news/rss.xml"},
     {"name": "Google DeepMind", "url": "https://deepmind.google/blog/"},
     {"name": "Anthropic", "url": "https://www.anthropic.com/news"},
     {"name": "Meta AI", "url": "https://ai.meta.com/blog/"},
@@ -93,6 +93,7 @@ def default_config() -> Dict[str, Any]:
         "x_accounts": DEFAULT_X_ACCOUNTS,
         "company_blogs": DEFAULT_BLOGS,
         "wechat_accounts": DEFAULT_WECHAT_ACCOUNTS,
+        "wechat_feeds": [],
         "github_trending": {"url": "https://github.com/trending"},
         "huggingface_papers": {
             "daily_url": "https://huggingface.co/papers",

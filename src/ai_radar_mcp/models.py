@@ -16,6 +16,7 @@ class RadarItem:
     authors: List[str] = field(default_factory=list)
     tags: List[str] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
+    is_new: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

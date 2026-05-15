@@ -1,0 +1,12 @@
+{
+  "wechat_feeds": [
+    {
+      "account": "机器之心",
+      "feed_url": "https://example.com/rsshub/wechat/mp/msgalbum/example"
+    },
+    {
+      "account": "量子位",
+      "feed_url": "https://example.com/wewerss/feeds/example.rss"
+    }
+  ]
+}

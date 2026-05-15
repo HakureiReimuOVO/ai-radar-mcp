@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 
 from .config import DEFAULT_X_ACCOUNTS, DEFAULT_WECHAT_ACCOUNTS, load_config, normalize_names
 from .models import FetchResult, RadarItem, SourceError
+from .state import apply_incremental_state
 from .timeutils import in_window, parse_window, to_iso
 
 USER_AGENT = "ai-radar-mcp/0.1 (+https://modelcontextprotocol.io)"
@@ -80,6 +81,29 @@ def _items_from_feed(feed_url: str, source_name: str, source_type: str, feed: An
                 authors=authors,
                 tags=tags,
                 raw={"feed_url": feed_url},
+            )
+        )
+    return items
+
+
+def _items_from_wechat_feed(feed_url: str, account: str, feed: Any) -> List[RadarItem]:
+    items: List[RadarItem] = []
+    for entry in feed.entries:
+        url = entry.get("link") or feed_url
+        title = clean_text(entry.get("title")) or url
+        published_at = _feed_entry_time(entry)
+        summary = clean_html(entry.get("summary") or entry.get("description"))
+        items.append(
+            RadarItem(
+                id=stable_id("wechat", account, url, title),
+                source_type="wechat",
+                source_name=account,
+                title=title,
+                url=url,
+                published_at=published_at,
+                summary=summary or None,
+                authors=[clean_text(entry.get("author"))] if entry.get("author") else [],
+                raw={"feed_url": feed_url, "collector": "rss"},
             )
         )
     return items
@@ -184,7 +208,7 @@ def _normalize_html_title(title: str) -> str:
 
     category_date = r"\s+(?:Product|Announcements|Research|Company|Engineering)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4}\b.*$"
     title = re.sub(category_date, "", title, flags=re.IGNORECASE)
-    title = re.split(r"\s+(?:Today|We|Our|The company|This post|In this post),?\s+", title, maxsplit=1)[0]
+    title = re.split(r"\s+(?:Today|The company|This post|In this post),?\s+", title, maxsplit=1)[0]
     return clean_text(title)
 
 
@@ -194,12 +218,34 @@ def _filter(items: Sequence[RadarItem], start_date: Optional[str], end_date: Opt
     return filtered[:limit]
 
 
+def _with_incremental_state(
+    result: FetchResult,
+    *,
+    only_new: bool,
+    mark_seen: bool,
+    state_path: Optional[str],
+) -> FetchResult:
+    if not only_new and not mark_seen:
+        return result
+    result.items, incremental_meta = apply_incremental_state(
+        result.items,
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
+    )
+    result.meta.update(incremental_meta)
+    return result
+
+
 async def fetch_x_signals(
     accounts: Optional[Iterable[str]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     limit: int = 50,
     config_path: Optional[str] = None,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> FetchResult:
     config = load_config(config_path)
     account_names = normalize_names(accounts, config.get("x_accounts") or DEFAULT_X_ACCOUNTS)
@@ -233,18 +279,19 @@ async def fetch_x_signals(
     items: List[RadarItem] = []
     errors: List[SourceError] = []
     auth_headers = {"Authorization": f"Bearer {token}"}
+    api_base = os.getenv("X_API_BASE_URL", "https://api.x.com/2").rstrip("/")
     async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
         for account in account_names:
             try:
                 user_resp = await client.get(
-                    f"https://api.twitter.com/2/users/by/username/{account}",
+                    f"{api_base}/users/by/username/{account}",
                     headers=_headers(auth_headers),
                     params={"user.fields": "username,name"},
                 )
                 user_resp.raise_for_status()
                 user_data = user_resp.json()["data"]
                 tweets_resp = await client.get(
-                    f"https://api.twitter.com/2/users/{user_data['id']}/tweets",
+                    f"{api_base}/users/{user_data['id']}/tweets",
                     headers=_headers(auth_headers),
                     params=params,
                 )
@@ -268,7 +315,12 @@ async def fetch_x_signals(
             except Exception as exc:  # noqa: BLE001 - per-source degradation is intentional.
                 errors.append(SourceError("x", f"@{account}", str(exc)))
 
-    return FetchResult(ok=not errors or bool(items), source_type="x", items=items[:limit], errors=errors, meta={"accounts": account_names})
+    return _with_incremental_state(
+        FetchResult(ok=not errors or bool(items), source_type="x", items=items[:limit], errors=errors, meta={"accounts": account_names}),
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
+    )
 
 
 async def fetch_company_blogs(
@@ -276,6 +328,9 @@ async def fetch_company_blogs(
     end_date: Optional[str] = None,
     limit_per_source: int = 10,
     config_path: Optional[str] = None,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> FetchResult:
     config = load_config(config_path)
     blogs = config.get("company_blogs", [])
@@ -287,9 +342,13 @@ async def fetch_company_blogs(
             name = blog["name"]
             url = blog["url"]
             try:
-                html = await _get_text(client, url)
                 feed_items: List[RadarItem] = []
-                for feed_url in _discover_feed_urls(url, html):
+                html: Optional[str] = None
+                feed_urls = [blog["rss_url"]] if blog.get("rss_url") else []
+                if not feed_urls:
+                    html = await _get_text(client, url)
+                    feed_urls = _discover_feed_urls(url, html)
+                for feed_url in feed_urls:
                     try:
                         feed_text = await _get_text(client, feed_url)
                         feed = feedparser.parse(feed_text)
@@ -299,12 +358,19 @@ async def fetch_company_blogs(
                     except Exception:
                         continue
 
-                parsed = feed_items or _items_from_html_page(url, name, html, limit_per_source)
+                if not feed_items and html is None:
+                    html = await _get_text(client, url)
+                parsed = feed_items or _items_from_html_page(url, name, html or "", limit_per_source)
                 items.extend(_filter(parsed, start_date, end_date, limit_per_source))
             except Exception as exc:  # noqa: BLE001
                 errors.append(SourceError("company_blog", name, str(exc)))
 
-    return FetchResult(ok=not errors or bool(items), source_type="company_blog", items=items, errors=errors, meta={"source_count": len(blogs)})
+    return _with_incremental_state(
+        FetchResult(ok=not errors or bool(items), source_type="company_blog", items=items, errors=errors, meta={"source_count": len(blogs)}),
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
+    )
 
 
 def _parse_hf_papers(html: str, url: str, source_name: str, limit: int) -> List[RadarItem]:
@@ -344,6 +410,9 @@ async def fetch_huggingface_papers(
     end_date: Optional[str] = None,
     limit: int = 30,
     config_path: Optional[str] = None,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> FetchResult:
     config = load_config(config_path)
     hf = config.get("huggingface_papers", {})
@@ -360,7 +429,12 @@ async def fetch_huggingface_papers(
             except Exception as exc:  # noqa: BLE001
                 errors.append(SourceError("huggingface_papers", name, str(exc)))
 
-    return FetchResult(ok=not errors or bool(items), source_type="huggingface_papers", items=items[:limit], errors=errors)
+    return _with_incremental_state(
+        FetchResult(ok=not errors or bool(items), source_type="huggingface_papers", items=items[:limit], errors=errors),
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
+    )
 
 
 async def fetch_github_trending(
@@ -369,6 +443,9 @@ async def fetch_github_trending(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     limit: int = 25,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> FetchResult:
     path = f"https://github.com/trending/{language.strip()}" if language else "https://github.com/trending"
     params = {"since": since}
@@ -415,7 +492,12 @@ async def fetch_github_trending(
     except Exception as exc:  # noqa: BLE001
         errors.append(SourceError("github_trending", "GitHub Trending", str(exc)))
 
-    return FetchResult(ok=not errors or bool(items), source_type="github_trending", items=_filter(items, start_date, end_date, limit), errors=errors)
+    return _with_incremental_state(
+        FetchResult(ok=not errors or bool(items), source_type="github_trending", items=_filter(items, start_date, end_date, limit), errors=errors),
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
+    )
 
 
 def _load_wechat_candidates(path: Optional[str]) -> List[Dict[str, Any]]:
@@ -434,6 +516,112 @@ def _load_wechat_candidates(path: Optional[str]) -> List[Dict[str, Any]]:
     raise ValueError("WeChat candidate file must be a JSON array or an object with an 'items' array.")
 
 
+def _load_wechat_feed_config(config: Dict[str, Any]) -> List[Dict[str, str]]:
+    feeds = []
+    for row in config.get("wechat_feeds", []) or []:
+        account = clean_text(row.get("account") or row.get("source_name"))
+        feed_url = clean_text(row.get("feed_url") or row.get("url"))
+        if account and feed_url:
+            feeds.append({"account": account, "feed_url": feed_url})
+    return feeds
+
+
+async def _fetch_wechat_rss_items(
+    client: httpx.AsyncClient,
+    feeds: Sequence[Dict[str, str]],
+    allowed_accounts: set[str],
+    limit: int,
+) -> Tuple[List[RadarItem], List[SourceError]]:
+    items: List[RadarItem] = []
+    errors: List[SourceError] = []
+    active_feeds = [row for row in feeds if not allowed_accounts or row["account"] in allowed_accounts]
+    per_feed_limit = max(1, limit // max(len(active_feeds), 1))
+    for row in active_feeds:
+        account = row["account"]
+        try:
+            feed_text = await _get_text(client, row["feed_url"])
+            feed = feedparser.parse(feed_text)
+            if feed.bozo and not feed.entries:
+                raise ValueError(str(feed.bozo_exception))
+            items.extend(_items_from_wechat_feed(row["feed_url"], account, feed)[:per_feed_limit])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(SourceError("wechat", account, f"RSS feed failed: {exc}"))
+    return items, errors
+
+
+async def _get_wechat_access_token(client: httpx.AsyncClient, app_id: str, app_secret: str) -> str:
+    response = await client.post(
+        "https://api.weixin.qq.com/cgi-bin/stable_token",
+        json={"grant_type": "client_credential", "appid": app_id, "secret": app_secret},
+        headers=_headers({"Accept": "application/json"}),
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("errcode"):
+        raise RuntimeError(f"WeChat stable_token error {payload.get('errcode')}: {payload.get('errmsg')}")
+    token = payload.get("access_token")
+    if not token:
+        raise RuntimeError(f"WeChat stable_token response missing access_token: {payload}")
+    return token
+
+
+async def _fetch_wechat_official_items(
+    client: httpx.AsyncClient,
+    limit: int,
+) -> Tuple[List[RadarItem], List[SourceError]]:
+    app_id = os.getenv("WECHAT_APP_ID")
+    app_secret = os.getenv("WECHAT_APP_SECRET")
+    account_name = os.getenv("WECHAT_OFFICIAL_ACCOUNT_NAME", "WeChat Official Account")
+    if not app_id or not app_secret:
+        return [], []
+
+    try:
+        token = await _get_wechat_access_token(client, app_id, app_secret)
+        response = await client.post(
+            f"https://api.weixin.qq.com/cgi-bin/freepublish/batchget?access_token={token}",
+            json={"offset": 0, "count": min(max(limit, 1), 20), "no_content": 1},
+            headers=_headers({"Accept": "application/json"}),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("errcode"):
+            raise RuntimeError(f"WeChat batchget error {payload.get('errcode')}: {payload.get('errmsg')}")
+
+        items: List[RadarItem] = []
+        for row in payload.get("item", []) or []:
+            article_id = str(row.get("article_id") or row.get("publish_id") or "")
+            content = row.get("content") or {}
+            news_items = content.get("news_item") or row.get("news_item") or []
+            for news in news_items:
+                title = clean_text(news.get("title"))
+                url = clean_text(news.get("url"))
+                if not title or not url:
+                    continue
+                timestamp = news.get("update_time") or row.get("update_time") or news.get("create_time") or row.get("publish_time")
+                published_at = None
+                if timestamp:
+                    try:
+                        published_at = datetime.fromtimestamp(int(timestamp), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                    except (TypeError, ValueError, OverflowError):
+                        published_at = str(timestamp)
+                items.append(
+                    RadarItem(
+                        id=stable_id("wechat", account_name, article_id, url, title),
+                        source_type="wechat",
+                        source_name=account_name,
+                        title=title,
+                        url=url,
+                        published_at=published_at,
+                        summary=clean_text(news.get("digest")) or None,
+                        authors=[clean_text(news.get("author"))] if news.get("author") else [],
+                        raw={"collector": "official_api", "article_id": article_id},
+                    )
+                )
+        return items, []
+    except Exception as exc:  # noqa: BLE001
+        return [], [SourceError("wechat", account_name, f"WeChat official API failed: {exc}")]
+
+
 async def fetch_wechat_candidates(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -441,6 +629,9 @@ async def fetch_wechat_candidates(
     source_file: Optional[str] = None,
     accounts: Optional[Iterable[str]] = None,
     config_path: Optional[str] = None,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> FetchResult:
     config = load_config(config_path)
     allowed_accounts = set(normalize_names(accounts, config.get("wechat_accounts") or DEFAULT_WECHAT_ACCOUNTS))
@@ -473,12 +664,30 @@ async def fetch_wechat_candidates(
     except Exception as exc:  # noqa: BLE001
         errors.append(SourceError("wechat", "WeChat candidate file", str(exc), retryable=False))
 
-    return FetchResult(
-        ok=not errors or bool(items),
-        source_type="wechat",
-        items=_filter(items, start_date, end_date, limit),
-        errors=errors,
-        meta={"source_file": source_file or os.getenv("WECHAT_SOURCE_FILE"), "configured_accounts": sorted(allowed_accounts)},
+    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
+        rss_items, rss_errors = await _fetch_wechat_rss_items(client, _load_wechat_feed_config(config), allowed_accounts, limit)
+        official_items, official_errors = await _fetch_wechat_official_items(client, limit)
+        items.extend(rss_items)
+        items.extend(official_items)
+        errors.extend(rss_errors)
+        errors.extend(official_errors)
+
+    return _with_incremental_state(
+        FetchResult(
+            ok=not errors or bool(items),
+            source_type="wechat",
+            items=_filter(items, start_date, end_date, limit),
+            errors=errors,
+            meta={
+                "source_file": source_file or os.getenv("WECHAT_SOURCE_FILE"),
+                "configured_accounts": sorted(allowed_accounts),
+                "feed_count": len(_load_wechat_feed_config(config)),
+                "official_api_enabled": bool(os.getenv("WECHAT_APP_ID") and os.getenv("WECHAT_APP_SECRET")),
+            },
+        ),
+        only_new=only_new,
+        mark_seen=mark_seen,
+        state_path=state_path,
     )
 
 
@@ -489,6 +698,9 @@ async def fetch_all_sources(
     include_x: bool = True,
     include_wechat: bool = True,
     limit_per_source: int = 30,
+    only_new: bool = False,
+    mark_seen: bool = False,
+    state_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     results = [
         await fetch_company_blogs(start_date, end_date, min(limit_per_source, 20), config_path),
@@ -501,6 +713,14 @@ async def fetch_all_sources(
         results.append(await fetch_wechat_candidates(start_date=start_date, end_date=end_date, limit=limit_per_source, config_path=config_path))
 
     items = [item for result in results for item in result.items]
+    incremental_meta: Dict[str, Any] = {}
+    if only_new or mark_seen:
+        items, incremental_meta = apply_incremental_state(
+            items,
+            only_new=only_new,
+            mark_seen=mark_seen,
+            state_path=state_path,
+        )
     errors = [error for result in results for error in result.errors]
     return {
         "ok": all(result.ok for result in results),
@@ -510,5 +730,6 @@ async def fetch_all_sources(
             "source_results": {result.source_type: {"ok": result.ok, "items": len(result.items), "errors": len(result.errors)} for result in results},
             "start_date": start_date,
             "end_date": end_date,
+            **incremental_meta,
         },
     }

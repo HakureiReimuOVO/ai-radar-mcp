@@ -17,7 +17,8 @@
   "company_blogs": [
     {
       "name": "OpenAI",
-      "url": "https://openai.com/news/"
+      "url": "https://openai.com/news/",
+      "rss_url": "https://openai.com/news/rss.xml"
     },
     {
       "name": "Google DeepMind",
@@ -107,5 +108,31 @@
     "AI产品银海",
     "哥飞",
     "探索AGI"
+  ],
+  "wechat_feeds": [
+    {
+      "account": "新智元",
+      "feed_url": "https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml"
+    },
+    {
+      "account": "机器之心",
+      "feed_url": "https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml"
+    },
+    {
+      "account": "量子位",
+      "feed_url": "https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml"
+    },
+    {
+      "account": "Datawhale",
+      "feed_url": "https://wechat2rss.xlab.app/feed/4d620d988cb21cfeefd2263207221f0dc70df9ff.xml"
+    },
+    {
+      "account": "PaperWeekly",
+      "feed_url": "https://wechat2rss.xlab.app/feed/3be891c2f4e526629ab055a297cc2cd6c1f0a563.xml"
+    },
+    {
+      "account": "CodeWisdom",
+      "feed_url": "https://wechat2rss.xlab.app/feed/4e361ed9f2258098a35e02a6b738d6e53107f8bb.xml"
+    }
   ]
 }

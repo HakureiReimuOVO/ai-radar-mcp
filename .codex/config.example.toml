@@ -1,0 +1,10 @@
+[mcp_servers.ai-radar]
+command = "conda"
+args = ["run", "-n", "ai-radar-mcp", "ai-radar-mcp"]
+
+[mcp_servers.ai-radar.env]
+X_API_BASE_URL = "https://api.x.com/2"
+X_BEARER_TOKEN = "replace-with-your-x-bearer-token"
+AI_RADAR_SOURCE_FILE = "/absolute/path/to/ai-research/config/sources.json"
+WECHAT_SOURCE_FILE = "/absolute/path/to/ai-research/data/wechat_candidates.json"
+AI_RADAR_STATE_DB = "/absolute/path/to/ai-research/data/seen_items.sqlite"
